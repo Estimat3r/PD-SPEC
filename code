@@ -1,0 +1,306 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+// =========================
+// 핀 설정 (원래 기준)
+// =========================
+const int irLedPin    = 3;
+const int buttonPin   = 5;
+const int buzzerPin   = 6;
+const int greenLedPin = 9;
+const int redLedPin   = 10;
+
+const int pd1Pin      = A0;   // 측정용 포토다이오드
+const int pd2Pin      = A1;   // 배경광용 포토다이오드
+const int trimPin     = A2;   // 트리머
+
+// =========================
+// 상태 변수
+// =========================
+int baseline = 0;
+bool isCalibrated = false;
+
+unsigned long lastButtonTime = 0;
+const unsigned long debounceMs = 250;
+
+// =========================
+// 평균 읽기
+// =========================
+int readAverage(int pin, int n = 10) {
+  long sum = 0;
+  for (int i = 0; i < n; i++) {
+    sum += analogRead(pin);
+    delay(2);
+  }
+  return sum / n;
+}
+
+// =========================
+// 부저
+// =========================
+void beepOnce(int ms = 80) {
+  digitalWrite(buzzerPin, HIGH);
+  delay(ms);
+  digitalWrite(buzzerPin, LOW);
+}
+
+void beepAlert() {
+  for (int i = 0; i < 2; i++) {
+    digitalWrite(buzzerPin, HIGH);
+    delay(70);
+    digitalWrite(buzzerPin, LOW);
+    delay(70);
+  }
+}
+
+// =========================
+// 상태 LED
+// =========================
+void setNormalState() {
+  digitalWrite(greenLedPin, HIGH);
+  digitalWrite(redLedPin, LOW);
+}
+
+void setAlertState() {
+  digitalWrite(greenLedPin, LOW);
+  digitalWrite(redLedPin, HIGH);
+}
+
+void setNeutralState() {
+  digitalWrite(greenLedPin, HIGH);
+  digitalWrite(redLedPin, HIGH);
+}
+
+// =========================
+// 센서 신호 계산
+// signal = (PD1_on - PD1_off) - (PD2_on - PD2_off)
+// =========================
+int getSignal(int &pd1_on, int &pd1_off, int &pd2_on, int &pd2_off) {
+  digitalWrite(irLedPin, HIGH);
+  delay(5);
+  pd1_on = readAverage(pd1Pin, 10);
+  pd2_on = readAverage(pd2Pin, 10);
+
+  digitalWrite(irLedPin, LOW);
+  delay(5);
+  pd1_off = readAverage(pd1Pin, 10);
+  pd2_off = readAverage(pd2Pin, 10);
+
+  int pd1_delta = pd1_on - pd1_off;
+  int pd2_delta = pd2_on - pd2_off;
+  int signal = pd1_delta - pd2_delta;
+
+  return signal;
+}
+
+// =========================
+// OLED 화면 함수
+// =========================
+void showBootScreen() {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+  display.print("PD-SPEC");
+
+  display.setCursor(0, 16);
+  display.print("System Boot");
+
+  display.setCursor(0, 32);
+  display.print("OLED OK");
+
+  display.setCursor(0, 48);
+  display.print("Ready...");
+
+  display.display();
+}
+
+void showCalDone(int baseVal) {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+  display.print("CAL DONE");
+
+  display.setCursor(0, 16);
+  display.print("BASE=");
+  display.print(baseVal);
+
+  display.setCursor(0, 32);
+  display.print("Ready");
+
+  display.display();
+}
+
+void showUncalScreen(int signal, int trimVal) {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+  display.print("UNCAL");
+
+  display.setCursor(0, 16);
+  display.print("SIG=");
+  display.print(signal);
+
+  display.setCursor(0, 32);
+  display.print("TRIM=");
+  display.print(trimVal);
+
+  display.setCursor(0, 48);
+  display.print("BTN TO CAL");
+
+  display.display();
+}
+
+void showMainScreen(int signal, int baseVal, int diffVal, int tolVal, const String &status) {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+  display.print("SIG=");
+  display.print(signal);
+
+  display.setCursor(0, 16);
+  display.print("BASE=");
+  display.print(baseVal);
+
+  display.setCursor(0, 32);
+  display.print("DIFF=");
+  display.print(diffVal);
+
+  display.setCursor(0, 48);
+  display.print("TOL=");
+  display.print(tolVal);
+  display.print(" ");
+  display.print(status);
+
+  display.display();
+}
+
+// =========================
+// 캘리브레이션
+// =========================
+void calibrateNow() {
+  int pd1_on, pd1_off, pd2_on, pd2_off;
+  long sum = 0;
+
+  for (int i = 0; i < 10; i++) {
+    sum += getSignal(pd1_on, pd1_off, pd2_on, pd2_off);
+    delay(20);
+  }
+
+  baseline = sum / 10;
+  isCalibrated = true;
+
+  showCalDone(baseline);
+  beepOnce(100);
+  delay(120);
+  beepOnce(100);
+  delay(800);
+}
+
+// =========================
+// SETUP
+// =========================
+void setup() {
+  pinMode(irLedPin, OUTPUT);
+  pinMode(buttonPin, INPUT_PULLUP);
+  pinMode(buzzerPin, OUTPUT);
+  pinMode(greenLedPin, OUTPUT);
+  pinMode(redLedPin, OUTPUT);
+
+  digitalWrite(irLedPin, LOW);
+  digitalWrite(buzzerPin, LOW);
+  digitalWrite(greenLedPin, LOW);
+  digitalWrite(redLedPin, LOW);
+
+  Serial.begin(9600);
+
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    while (1);
+  }
+
+  showBootScreen();
+  delay(1200);
+}
+
+// =========================
+// LOOP
+// =========================
+void loop() {
+  int pd1_on, pd1_off, pd2_on, pd2_off;
+  int signal = getSignal(pd1_on, pd1_off, pd2_on, pd2_off);
+  int trimVal = analogRead(trimPin);
+
+  // 트리머로 허용 오차 조절
+  int tolerance = map(trimVal, 0, 1023, 5, 80);
+
+  // 버튼 눌러 캘리브레이션
+  if (digitalRead(buttonPin) == LOW) {
+    unsigned long now = millis();
+    if (now - lastButtonTime > debounceMs) {
+      lastButtonTime = now;
+      calibrateNow();
+    }
+  }
+
+  // 캘리브레이션 전
+  if (!isCalibrated) {
+    setNeutralState();
+    showUncalScreen(signal, trimVal);
+
+    Serial.print("UNCAL  SIGNAL=");
+    Serial.print(signal);
+    Serial.print("  TRIM=");
+    Serial.println(trimVal);
+
+    delay(200);
+    return;
+  }
+
+  // 캘리브레이션 후
+  int diffFromBase = signal - baseline;
+  String status;
+
+  if (abs(diffFromBase) <= tolerance) {
+    status = "NORMAL";
+    setNormalState();
+  } else {
+    status = "ALERT";
+    setAlertState();
+    beepAlert();
+  }
+
+  showMainScreen(signal, baseline, diffFromBase, tolerance, status);
+
+  Serial.print("PD1_on=");
+  Serial.print(pd1_on);
+  Serial.print(" PD1_off=");
+  Serial.print(pd1_off);
+  Serial.print(" PD2_on=");
+  Serial.print(pd2_on);
+  Serial.print(" PD2_off=");
+  Serial.print(pd2_off);
+  Serial.print(" SIGNAL=");
+  Serial.print(signal);
+  Serial.print(" BASE=");
+  Serial.print(baseline);
+  Serial.print(" DIFF=");
+  Serial.print(diffFromBase);
+  Serial.print(" TOL=");
+  Serial.print(tolerance);
+  Serial.print(" STATUS=");
+  Serial.println(status);
+
+  delay(200);
+}
